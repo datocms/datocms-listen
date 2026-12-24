@@ -71,40 +71,130 @@ export type EventData = {
   response: Response;
 };
 
-export type Options<QueryResult, QueryVariables> =
-  BuildRequestHeadersOptions & {
-    /** The GraphQL query to subscribe, or a TypedDocumentNode */
-    query: string | TypedDocumentNode<QueryResult, QueryVariables>;
-    /** GraphQL variables for the query */
-    variables?: QueryVariables;
-    /** In case of network errors, the period to wait to reconnect */
-    reconnectionPeriod?: number;
-    /** The fetch function to use to perform the registration query */
-    fetcher?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
-    /** The EventSource class to use to open up the SSE connection */
-    eventSourceClass?: {
-      new (
-        url: string,
-        eventSourceInitDict?: EventSourceInit | undefined,
-      ): EventSource;
-      prototype: EventSource;
-      readonly CLOSED: number;
-      readonly CONNECTING: number;
-      readonly OPEN: number;
+/**
+ * Removes keys from each member of a union type.
+ *
+ * The `Omit` of TypeScript merges the members of a union into one object type,
+ * and the result does not require a `token` or a `projectId`. Use this type to
+ * make the options of a function that wraps `subscribeToQuery`.
+ */
+export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
+/**
+ * The options that say which project a subscription reads, and the options
+ * that the server accepts only with a token.
+ *
+ * A subscription needs a `token`. The only exception is a subscription
+ * that reads a public project: it can give a `projectId` and no `token`,
+ * and then it cannot have `includeDrafts` or `contentLink`.
+ */
+export type TokenOrProjectIdOptions =
+  | {
+      /** DatoCMS API token to use */
+      token: string;
+      /**
+       * The ID of the DatoCMS project, sent in the `X-Site-Id` header.
+       *
+       * A subscription with a `token` does not need it.
+       */
+      projectId?: string;
+      /** If true, return draft version of records instead of published ones */
+      includeDrafts?: boolean;
+      /** If true, embed metadata that enable Content Link */
+      contentLink?: 'v1' | 'vercel-v1';
+    }
+  | {
+      /**
+       * DatoCMS API token to use. A subscription with a `projectId` does not
+       * need it.
+       */
+      token?: string;
+      /**
+       * The ID of a public DatoCMS project, sent in the `X-Site-Id` header.
+       *
+       * Use it to read a public project without a `token`: the subscription
+       * reads only the published content of that project.
+       */
+      projectId: string;
+      /**
+       * The server refuses draft records when the subscription has no token.
+       * To set this option to true, give a `token` that is always a string.
+       */
+      includeDrafts?: false;
+      /**
+       * The server refuses Content Link when the subscription has no token.
+       * To set this option, give a `token` that is always a string.
+       */
+      contentLink?: undefined;
     };
-    /** The base URL to use to perform the query (defaults to `https://graphql-listen.datocms.com`) */
-    baseUrl?: string;
-    /** Callback function to call on status change */
-    onStatusChange?: (status: ConnectionStatus) => void;
-    /** Callback function to call on query result updates */
-    onUpdate: (updateData: UpdateData<QueryResult>) => void;
-    /** Callback function to call on channel errors */
-    onChannelError?: (errorData: ChannelErrorData) => void;
-    /** Callback function to call on other errors */
-    onError?: (errorData: MessageEvent) => void;
-    /** Callback function to call on events during the connection lifecycle */
-    onEvent?: (eventData: EventData) => void;
+
+type HeaderOptions = Omit<
+  BuildRequestHeadersOptions,
+  'token' | 'projectId' | 'includeDrafts' | 'contentLink'
+> &
+  TokenOrProjectIdOptions;
+
+/**
+ * Builds the headers of the registration request.
+ *
+ * `@datocms/cda-client` 0.3 requires a token and does not know `projectId`.
+ * Thus this function removes the `Authorization` header when there is no
+ * token, and adds the `X-Site-Id` header. With a version of the client that
+ * knows `projectId`, these two steps change nothing.
+ */
+function buildHeaders(options: HeaderOptions): Record<string, string> {
+  let headers = buildRequestHeaders(
+    options as BuildRequestHeadersOptions,
+  ) as Record<string, string>;
+
+  if (!options.token) {
+    const { Authorization: _authorization, ...headersWithoutAuthorization } =
+      headers;
+    headers = headersWithoutAuthorization;
+  }
+
+  if (options.projectId) {
+    headers['X-Site-Id'] = options.projectId;
+  }
+
+  return headers;
+}
+
+export type Options<QueryResult, QueryVariables> = HeaderOptions & {
+  /** The GraphQL query to subscribe, or a TypedDocumentNode */
+  query: string | TypedDocumentNode<QueryResult, QueryVariables>;
+  /** GraphQL variables for the query */
+  variables?: QueryVariables;
+  /** In case of network errors, the period to wait to reconnect */
+  reconnectionPeriod?: number;
+  /** The fetch function to use to perform the registration query */
+  fetcher?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
+  /** The EventSource class to use to open up the SSE connection */
+  eventSourceClass?: {
+    new (
+      url: string,
+      eventSourceInitDict?: EventSourceInit | undefined,
+    ): EventSource;
+    prototype: EventSource;
+    readonly CLOSED: number;
+    readonly CONNECTING: number;
+    readonly OPEN: number;
   };
+  /** The base URL to use to perform the query (defaults to `https://graphql-listen.datocms.com`) */
+  baseUrl?: string;
+  /** Callback function to call on status change */
+  onStatusChange?: (status: ConnectionStatus) => void;
+  /** Callback function to call on query result updates */
+  onUpdate: (updateData: UpdateData<QueryResult>) => void;
+  /** Callback function to call on channel errors */
+  onChannelError?: (errorData: ChannelErrorData) => void;
+  /** Callback function to call on other errors */
+  onError?: (errorData: MessageEvent) => void;
+  /** Callback function to call on events during the connection lifecycle */
+  onEvent?: (eventData: EventData) => void;
+};
 
 export type UnsubscribeFn = () => void;
 
@@ -172,6 +262,16 @@ export async function subscribeToQuery<
     ...headerOptions
   } = options;
 
+  // The types refuse options with no token and no project ID. This check is
+  // for callers that do not use the types. Do it before the registration
+  // request: an error in that request starts a new attempt, and this error
+  // stays the same on each attempt.
+  if (!headerOptions.token && !headerOptions.projectId) {
+    throw new Error(
+      'The `token` option is required. The only exception is a public project: give its ID in the `projectId` option to read its published content without a token.',
+    );
+  }
+
   const fetcher = customFetcher || window.fetch;
   const EventSourceClass = customEventSourceClass || window.EventSource;
   const reconnectionPeriod = Math.min(customReconnectionPeriod || 1000, 20000);
@@ -196,7 +296,7 @@ export async function subscribeToQuery<
     const realQuery = typeof query === 'string' ? query : print(query);
 
     const req = await fetcher(baseUrl, {
-      headers: buildRequestHeaders(headerOptions),
+      headers: buildHeaders(headerOptions),
       method: 'POST',
       body: JSON.stringify({ query: realQuery, variables }),
     });

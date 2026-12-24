@@ -2,8 +2,10 @@ import type { TypedDocumentNode } from '@graphql-typed-document-node/core';
 import pDefer from 'p-defer';
 import {
   type ChannelErrorData,
+  type DistributiveOmit,
   type EventData,
   type Options,
+  type TokenOrProjectIdOptions,
   subscribeToQuery,
 } from '../index';
 
@@ -331,5 +333,196 @@ describe('subscribeToQuery', () => {
     expect(data.message).toEqual('Not Found');
 
     await (await unsubscribePromise)();
+  });
+
+  describe('the headers of the registration request', () => {
+    // Starts a subscription with these credentials, and gives the headers
+    // of the registration request.
+    const registrationHeaders = async (
+      credentials: TokenOrProjectIdOptions &
+        Pick<Options<any, any>, 'environment'>,
+    ) => {
+      const headersDefer = pDefer<Record<string, string>>();
+
+      const fetcher = (async (_input: RequestInfo, init?: RequestInit) => {
+        headersDefer.resolve(init?.headers as Record<string, string>);
+        return makeFakeFetch({ serverErrors: 0 })?.(_input, init);
+      }) as Options<any, any>['fetcher'];
+
+      subscribeToQuery({
+        query: '{ allBlogPosts(first: 1) { title } }',
+        reconnectionPeriod: 10,
+        fetcher,
+        eventSourceClass: MockEventSource,
+        onUpdate: () => {},
+        ...credentials,
+      });
+
+      return headersDefer.promise;
+    };
+
+    it('with only a token: sends the Authorization header and no X-Site-Id', async () => {
+      const headers = await registrationHeaders({ token: 'XXX' });
+
+      expect(headers).toStrictEqual({
+        Accept: 'application/json',
+        Authorization: 'Bearer XXX',
+      });
+    });
+
+    it('with only a project ID: sends X-Site-Id and no Authorization header', async () => {
+      const headers = await registrationHeaders({ projectId: '12345' });
+
+      expect(headers).toStrictEqual({
+        Accept: 'application/json',
+        'X-Site-Id': '12345',
+      });
+    });
+
+    it('with a token and a project ID: sends the two headers', async () => {
+      const headers = await registrationHeaders({
+        token: 'XXX',
+        projectId: '12345',
+      });
+
+      expect(headers).toStrictEqual({
+        Accept: 'application/json',
+        Authorization: 'Bearer XXX',
+        'X-Site-Id': '12345',
+      });
+    });
+
+    // The server refuses `includeDrafts` without a token, and the types
+    // refuse it. For callers that do not use the types, the client sends it,
+    // and the server gives the error.
+    it('with only a project ID: sends the other options to the server', async () => {
+      const headers = await registrationHeaders({
+        projectId: '12345',
+        includeDrafts: true,
+        environment: 'foobar',
+      } as unknown as TokenOrProjectIdOptions);
+
+      expect(headers).toStrictEqual({
+        Accept: 'application/json',
+        'X-Site-Id': '12345',
+        'X-Include-Drafts': 'true',
+        'X-Environment': 'foobar',
+      });
+    });
+
+    it('with no token and no project ID: rejects, and sends no request', async () => {
+      const fetcher = jest.fn(makeFakeFetch({ serverErrors: 0 }));
+      const onStatusChange = jest.fn();
+
+      await expect(
+        subscribeToQuery({
+          query: '{ allBlogPosts(first: 1) { title } }',
+          reconnectionPeriod: 10,
+          fetcher,
+          eventSourceClass: MockEventSource,
+          onUpdate: () => {},
+          onStatusChange,
+          // The types refuse options with no token and no project ID.
+        } as unknown as Options<unknown, unknown>),
+      ).rejects.toThrow(/projectId/);
+
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(onStatusChange).not.toHaveBeenCalled();
+    });
+  });
+});
+
+// The compiler checks these calls when it builds the package and when it runs
+// the tests: a line below `@ts-expect-error` must have a type error. The
+// functions are never called.
+describe('the types of the options', () => {
+  const maybeToken = undefined as string | undefined;
+  const draftMode = false as boolean;
+  const query = '{ allBlogPosts(first: 1) { title } }';
+  const onUpdate = () => {};
+
+  function _acceptedCalls() {
+    subscribeToQuery({ query, onUpdate, token: 'XXX' });
+    subscribeToQuery({ query, onUpdate, projectId: '12345' });
+    subscribeToQuery({ query, onUpdate, token: 'XXX', projectId: '12345' });
+    subscribeToQuery({
+      query,
+      onUpdate,
+      token: maybeToken,
+      projectId: '12345',
+    });
+  }
+
+  function _acceptedCallsWithAToken() {
+    subscribeToQuery({
+      query,
+      onUpdate,
+      token: 'XXX',
+      projectId: '12345',
+      includeDrafts: draftMode,
+      contentLink: 'v1',
+    });
+    subscribeToQuery({
+      query,
+      onUpdate,
+      projectId: '12345',
+      includeDrafts: false,
+    });
+  }
+
+  // The server accepts these options only with a token.
+  function _refusedCallsWithNoToken() {
+    // @ts-expect-error draft records need a token
+    subscribeToQuery({ query, onUpdate, projectId: '1', includeDrafts: true });
+    // @ts-expect-error draft records need a token, and the option is possibly true
+    subscribeToQuery({
+      query,
+      onUpdate,
+      projectId: '1',
+      includeDrafts: draftMode,
+    });
+    // @ts-expect-error Content Link needs a token
+    subscribeToQuery({ query, onUpdate, projectId: '1', contentLink: 'v1' });
+    // @ts-expect-error draft records need a token, and the token is possibly undefined
+    subscribeToQuery({
+      query,
+      onUpdate,
+      token: maybeToken,
+      projectId: '1',
+      includeDrafts: true,
+    });
+  }
+
+  function _refusedCalls() {
+    // @ts-expect-error no token and no project ID
+    subscribeToQuery({ query, onUpdate });
+    // @ts-expect-error no token and no project ID
+    subscribeToQuery({ query, onUpdate, includeDrafts: true });
+    // @ts-expect-error the token is possibly undefined, and there is no project ID
+    subscribeToQuery({ query, onUpdate, token: maybeToken });
+  }
+
+  // A function that wraps `subscribeToQuery` and gives the callbacks itself,
+  // as the DatoCMS packages for React, Vue, Svelte and Astro do.
+  function _wrapperWithDistributiveOmit(
+    options: DistributiveOmit<Options<unknown, unknown>, 'onUpdate'>,
+  ) {
+    return subscribeToQuery({ ...options, onUpdate });
+  }
+
+  function _wrapperWithOmit(
+    options: Omit<Options<unknown, unknown>, 'onUpdate'>,
+  ) {
+    // @ts-expect-error `Omit` merges the union, thus the token and the project ID are optional
+    return subscribeToQuery({ ...options, onUpdate });
+  }
+
+  it('compile', () => {
+    expect(typeof _acceptedCalls).toBe('function');
+    expect(typeof _refusedCalls).toBe('function');
+    expect(typeof _acceptedCallsWithAToken).toBe('function');
+    expect(typeof _refusedCallsWithNoToken).toBe('function');
+    expect(typeof _wrapperWithDistributiveOmit).toBe('function');
+    expect(typeof _wrapperWithOmit).toBe('function');
   });
 });
