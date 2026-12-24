@@ -1,8 +1,4 @@
 import { print } from '@0no-co/graphql.web';
-import {
-  type BuildRequestHeadersOptions,
-  buildRequestInit,
-} from '@datocms/cda-client';
 import type { TypedDocumentNode } from '../TypedDocumentNode.js';
 import {
   InvalidResponseError,
@@ -10,6 +6,11 @@ import {
   TooManyRequestsError,
 } from '../errors.js';
 import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel.js';
+import {
+  type ProjectIdHeaderOptions,
+  type TokenHeaderOptions,
+  buildRegistrationRequestInit,
+} from '../registrationRequest.js';
 
 export type UpdateData<QueryResult> = {
   /** The raw GraphQL response */
@@ -47,27 +48,36 @@ export type EventData = {
  * Removes keys from each member of a union type.
  *
  * The `Omit` of TypeScript merges the members of a union into one object type,
- * and the result does not require a `token` or a `channelCreationUrl`. Use this
- * type to make the options of a function that wraps `subscribeToQuery`.
+ * and the result does not require a `channelCreationUrl`, a `token` or a
+ * `projectId`. Use this type to make the options of a function that wraps
+ * `subscribeToQuery`.
  */
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>
   : never;
 
-/**
- * The options of a subscription that sends the API token to the Real-time
- * Updates API.
- */
-export type TokenOptions = BuildRequestHeadersOptions & {
+type DirectRequestOptions = {
   /** The base URL to use to perform the query (defaults to `https://graphql-listen.datocms.com`) */
   baseUrl?: string;
   channelCreationUrl?: never;
 };
 
 /**
+ * The options of a subscription that sends the API token to the Real-time
+ * Updates API.
+ */
+export type TokenOptions = TokenHeaderOptions & DirectRequestOptions;
+
+/**
+ * The options of a subscription that reads the published content of a public
+ * project, with no API token.
+ */
+export type ProjectIdOptions = ProjectIdHeaderOptions & DirectRequestOptions;
+
+/**
  * The options of a subscription that asks a route of your server for a channel.
  *
- * The route has the API token and sets the options of the request. Thus this
+ * The route chooses the project and sets the options of the request. Thus this
  * type refuses them.
  */
 export type ChannelCreationUrlOptions = {
@@ -77,10 +87,11 @@ export type ChannelCreationUrlOptions = {
    */
   channelCreationUrl: string;
   baseUrl?: never;
-} & { [Key in keyof BuildRequestHeadersOptions]?: never };
+} & { [Key in keyof TokenHeaderOptions]?: never };
 
 export type Options<QueryResult, QueryVariables> = (
   | TokenOptions
+  | ProjectIdOptions
   | ChannelCreationUrlOptions
 ) & {
   /** The GraphQL query to subscribe, or a TypedDocumentNode */
@@ -152,20 +163,24 @@ function buildChannelCreationRequestInit<QueryResult, QueryVariables>(
   };
 }
 
-/** Returns the error of options that do not select exactly one mode. */
+/**
+ * Returns the error of options that do not say how to get a channel: from a
+ * route of your server, or from DatoCMS with a token or a project ID.
+ */
 function validateMode(
   token: string | undefined,
+  projectId: string | undefined,
   channelCreationUrl: string | undefined,
 ): Error | undefined {
-  if (token && channelCreationUrl) {
+  if (channelCreationUrl && (token || projectId)) {
     return new Error(
-      'The `token` and `channelCreationUrl` options exclude each other. To keep the token on your server, give only `channelCreationUrl`.',
+      'The `channelCreationUrl` option excludes `token` and `projectId`: the route of your server chooses the project. Give only `channelCreationUrl`.',
     );
   }
 
-  if (!token && !channelCreationUrl) {
+  if (!channelCreationUrl && !token && !projectId) {
     return new Error(
-      'The `token` option is required. To keep the token on your server, set the `channelCreationUrl` option to a route of your server that calls `createChannel()`.',
+      'One of the `channelCreationUrl`, `token` and `projectId` options is required. To keep the token on your server, set `channelCreationUrl` to a route of your server that calls `createChannel()`. To read a public project with no token, set `projectId`.',
     );
   }
 
@@ -321,7 +336,11 @@ async function connect<QueryResult, QueryVariables>(
   // The types refuse these options. This check is for callers that do not use
   // the types. It comes before the registration request, because a new attempt
   // cannot correct this error.
-  const modeError = validateMode(headerOptions.token, channelCreationUrl);
+  const modeError = validateMode(
+    headerOptions.token,
+    headerOptions.projectId,
+    channelCreationUrl,
+  );
 
   if (modeError) {
     notifyError(modeError);
@@ -375,8 +394,8 @@ async function connect<QueryResult, QueryVariables>(
         )
       : await registerChannel(
           baseUrl,
-          buildRequestInit(query, {
-            ...(headerOptions as BuildRequestHeadersOptions),
+          buildRegistrationRequestInit(query, {
+            ...(headerOptions as TokenHeaderOptions | ProjectIdHeaderOptions),
             variables,
           }),
           fetcher,

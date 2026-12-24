@@ -84,8 +84,9 @@ const unsubscribe = await subscribeToQuery({
 | prop               | type                                                                                       | required                           | description                                                                                      | default                              |
 | ------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | query              | string \| [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node) | :white_check_mark:                 | The GraphQL query to subscribe                                                                   |                                      |
-| channelCreationUrl | string                                                                                     | unless `token` is set              | The URL of the [route of your site](#keep-the-api-token-on-your-server) that creates the channel |                                      |
-| token              | string                                                                                     | unless `channelCreationUrl` is set | DatoCMS API token to use, in place of `channelCreationUrl` (see below)                           |                                      |
+| channelCreationUrl | string                                                                                     | one of these three                 | The URL of the [route of your site](#keep-the-api-token-on-your-server) that creates the channel |                                      |
+| token              | string                                                                                     | one of these three                 | DatoCMS API token to use, in place of `channelCreationUrl` (see below)                           |                                      |
+| projectId          | string                                                                                     | one of these three                 | ID of a [public project](#read-a-public-project-with-no-token), to read it with no `token`       |                                      |
 | onUpdate           | function                                                                                   | :white_check_mark:                 | Callback function to receive query update events                                                 |                                      |
 | onChannelError     | function                                                                                   | :x:                                | Callback function to receive channelError events                                                 |                                      |
 | onStatusChange     | function                                                                                   | :x:                                | Callback function to receive status change events                                                |                                      |
@@ -250,6 +251,22 @@ When the response does not give a channel URL, it rejects with one of these erro
 Other errors, such as a network failure, have no `response` property.
 
 A token or a query that is not valid does not refuse the request: the channel opens, and `subscribeToQuery()` receives the error in `onChannelError`.
+
+## Read a public project with no token
+
+Anyone can read the published content of a public project. Give the ID of the project, and no `token`:
+
+```js
+const unsubscribe = await subscribeToQuery({
+  projectId: "12345",
+  query: `{ allBlogPosts { title } }`,
+  onUpdate: (update) => {
+    console.log(update.response.data);
+  },
+});
+```
+
+`includeDrafts` and `contentLink` need a `token`.
 
 ## Releasing (maintainers)
 
