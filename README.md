@@ -80,12 +80,42 @@ const unsubscribe = await subscribeToQuery({
 });
 ```
 
+## Reading a public project without a token
+
+A public project lets anyone read its published content. Give the ID of the
+project in `projectId`, and no `token`:
+
+```js
+import { subscribeToQuery } from "datocms-listen";
+
+const unsubscribe = await subscribeToQuery({
+  query: "{ allBlogPosts(first: 10) { title } }",
+  projectId: "12345",
+  onUpdate: (update) => {
+    console.log(update.response.data);
+  },
+});
+```
+
+The registration request sends the `X-Site-Id` header and no `Authorization`
+header. Without a token:
+
+- the subscription receives only the published version of the records;
+- `includeDrafts` and `contentLink` are not available: TypeScript refuses them
+  when `token` is absent or possibly undefined. At run time the client sends
+  them, and the error comes from the server, as an `onChannelError` event.
+
+Every other subscription needs a `token`. With no `token` and no `projectId`,
+TypeScript refuses the call, and at run time `subscribeToQuery` rejects at once
+and sends no request.
+
 ## Initialization options
 
 | prop               | type                                                                                       | required           | description                                                                                      | default                              |
 | ------------------ | ------------------------------------------------------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | query              | string \| [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node) | :white_check_mark: | The GraphQL query to subscribe                                                                   |                                      |
 | token              | string                                                                                     | :white_check_mark: | DatoCMS API token to use                                                                         |                                      |
+| projectId          | string                                                                                     | :x:                | ID of a public project, to read it without a `token` (see [above](#reading-a-public-project-without-a-token)) |                                      |
 | onUpdate           | function                                                                                   | :white_check_mark: | Callback function to receive query update events                                                 |                                      |
 | onChannelError     | function                                                                                   | :x:                | Callback function to receive channelError events                                                 |                                      |
 | onStatusChange     | function                                                                                   | :x:                | Callback function to receive status change events                                                |                                      |
