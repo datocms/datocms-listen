@@ -168,10 +168,73 @@ function validateMode(
   return undefined;
 }
 
+/** The state that all the attempts of one subscription share. */
+type Subscription = {
+  /** False after the caller stops the subscription */
+  active: boolean;
+  /** Closes the open channel, or cancels the reconnection that waits */
+  release: () => void;
+};
+
 export async function subscribeToQuery<
   QueryResult = unknown,
   QueryVariables = unknown,
 >(options: Options<QueryResult, QueryVariables>): Promise<UnsubscribeFn> {
+  const { onStatusChange, onUpdate, onChannelError, onError, onEvent } =
+    options;
+  const subscription: Subscription = { active: true, release: () => {} };
+  let status: ConnectionStatus | undefined;
+
+  const whileActive =
+    <T>(callback: ((data: T) => void) | undefined) =>
+    (data: T) => {
+      if (subscription.active && callback) {
+        callback(data);
+      }
+    };
+
+  await connect(
+    {
+      ...options,
+      onStatusChange: whileActive((newStatus: ConnectionStatus) => {
+        status = newStatus;
+        if (onStatusChange) {
+          onStatusChange(newStatus);
+        }
+      }),
+      onUpdate: whileActive(onUpdate),
+      onChannelError: whileActive(onChannelError),
+      onError: whileActive(onError),
+      onEvent: whileActive(onEvent),
+    },
+    subscription,
+  );
+
+  return () => {
+    if (!subscription.active) {
+      return;
+    }
+
+    subscription.active = false;
+    subscription.release();
+
+    if (status !== 'closed' && onStatusChange) {
+      onStatusChange('closed');
+    }
+  };
+}
+
+/**
+ * Asks for a channel and opens it.
+ *
+ * It makes a new attempt when the request fails or when the channel closes,
+ * until the subscription stops. The promise resolves when a channel of any
+ * attempt opens. It rejects when the server refuses a request before that.
+ */
+async function connect<QueryResult, QueryVariables>(
+  options: Options<QueryResult, QueryVariables>,
+  subscription: Subscription,
+): Promise<void> {
   const {
     query,
     variables,
@@ -210,12 +273,31 @@ export async function subscribeToQuery<
   }
 
   const waitAndReconnect = async () => {
-    await new Promise((resolve) => setTimeout(resolve, reconnectionPeriod));
-    return subscribeToQuery({
-      ...options,
-      reconnectionPeriod:
-        reconnectionPeriod * 2.0 * (1.0 + (Math.random() * 0.2 - 0.1)),
+    // A callback can stop the subscription before the wait starts.
+    if (!subscription.active) {
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, reconnectionPeriod);
+      subscription.release = () => {
+        clearTimeout(timer);
+        resolve();
+      };
     });
+
+    if (!subscription.active) {
+      return;
+    }
+
+    return connect(
+      {
+        ...options,
+        reconnectionPeriod:
+          reconnectionPeriod * 2.0 * (1.0 + (Math.random() * 0.2 - 0.1)),
+      },
+      subscription,
+    );
   };
 
   let channelUrl: string;
@@ -250,6 +332,10 @@ export async function subscribeToQuery<
       });
     }
   } catch (e) {
+    if (!subscription.active) {
+      return;
+    }
+
     notifyError(e);
 
     if (e instanceof RequestRefusedError) {
@@ -263,22 +349,21 @@ export async function subscribeToQuery<
     return waitAndReconnect();
   }
 
-  return new Promise((resolve) => {
+  if (!subscription.active) {
+    return;
+  }
+
+  return new Promise((resolve, reject) => {
     const eventSource = new EventSourceClass(channelUrl);
+    let opened = false;
     let stopReconnecting = false;
 
-    const unsubscribe = () => {
-      if (eventSource.readyState !== 2) {
-        stopReconnecting = true;
-        eventSource.close();
-      }
-    };
-
     eventSource.addEventListener('open', () => {
+      opened = true;
       if (onStatusChange) {
         onStatusChange('connected');
       }
-      resolve(unsubscribe);
+      resolve();
     });
 
     const statusCheck = setInterval(() => {
@@ -290,10 +375,17 @@ export async function subscribeToQuery<
         }
 
         if (!stopReconnecting) {
-          // The caller has the `unsubscribe` function, and cannot catch an
-          // error of this promise. The attempt that fails gives a refused
-          // request to `onError`.
-          waitAndReconnect().catch((error) => {
+          waitAndReconnect().then(resolve, (error) => {
+            // The promise is pending until a channel opens. Thus the caller
+            // can catch this error.
+            if (!opened) {
+              reject(error);
+              return;
+            }
+
+            // The promise is resolved, and the caller cannot catch an error of
+            // a later attempt. The attempt that fails gives a refused request
+            // to `onError`.
             if (!(error instanceof RequestRefusedError)) {
               throw error;
             }
@@ -305,6 +397,11 @@ export async function subscribeToQuery<
         }
       }
     }, 300);
+
+    subscription.release = () => {
+      clearInterval(statusCheck);
+      eventSource.close();
+    };
 
     eventSource.addEventListener('update', (event) => {
       const updateData = JSON.parse(

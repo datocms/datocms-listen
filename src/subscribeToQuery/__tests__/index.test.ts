@@ -520,40 +520,49 @@ describe('subscribeToQuery', () => {
   });
 });
 
-describe('the reconnection after the channel closes', () => {
-  const query = '{ allBlogPosts(first: 1) { title } }';
+/** An EventSource that opens at once, and that a test can close. */
+class ClosableEventSource {
+  static instances: ClosableEventSource[] = [];
+  /** The number of the next instances that close before they open. */
+  static failures = 0;
 
-  /** An EventSource that opens at once, and that a test can close. */
-  class ClosableEventSource {
-    static instances: ClosableEventSource[] = [];
+  readyState = 0;
+  listeners: Record<string, CallbackFn> = {};
 
-    readyState = 0;
+  constructor() {
+    ClosableEventSource.instances.push(this);
 
-    constructor() {
-      ClosableEventSource.instances.push(this);
-    }
-
-    addEventListener(event: string, cb: CallbackFn) {
-      if (event === 'open') {
-        setTimeout(() => {
-          this.readyState = 1;
-          cb(true);
-        }, 0);
-      }
-    }
-
-    close() {
+    if (ClosableEventSource.failures > 0) {
+      ClosableEventSource.failures -= 1;
       this.readyState = 2;
     }
+
+    setTimeout(() => {
+      if (this.readyState === 0) {
+        this.readyState = 1;
+        this.listeners.open(true);
+      }
+    }, 0);
   }
 
-  const channel = () =>
-    new Response(JSON.stringify({ url: 'bar' }), {
-      headers: { 'Content-Type': 'application/json' },
-    });
+  addEventListener(event: string, cb: CallbackFn) {
+    this.listeners[event] = cb;
+  }
 
-  const wait = (ms: number) =>
-    new Promise((resolve) => setTimeout(resolve, ms));
+  close() {
+    this.readyState = 2;
+  }
+}
+
+const channel = () =>
+  new Response(JSON.stringify({ url: 'bar' }), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('the reconnection after the channel closes', () => {
+  const query = '{ allBlogPosts(first: 1) { title } }';
 
   /**
    * Opens a channel, closes it, and gives the next responses to the attempts
@@ -647,6 +656,273 @@ describe('the reconnection after the channel closes', () => {
     ]);
     expect(statuses.slice(-2)).toEqual(['connecting', 'closed']);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('the unsubscribe function', () => {
+  /** The library checks every 300 ms if the channel is closed. */
+  const STATUS_CHECK = 400;
+
+  const subscribe = async (
+    fetcher: () => Promise<Response>,
+    reconnectionPeriod = 10,
+  ) => {
+    ClosableEventSource.instances = [];
+    const calls: string[] = [];
+    const statuses: string[] = [];
+
+    const unsubscribe = await subscribeToQuery({
+      query: '{ allBlogPosts(first: 1) { title } }',
+      token: 'XXX',
+      reconnectionPeriod,
+      fetcher,
+      eventSourceClass: ClosableEventSource as unknown as Options<
+        unknown,
+        unknown
+      >['eventSourceClass'],
+      onUpdate: () => calls.push('onUpdate'),
+      onStatusChange: (status) => {
+        calls.push('onStatusChange');
+        statuses.push(status);
+      },
+      onChannelError: () => calls.push('onChannelError'),
+      onError: () => calls.push('onError'),
+      onEvent: () => calls.push('onEvent'),
+    });
+
+    return { unsubscribe, calls, statuses };
+  };
+
+  it('closes the first channel, and calls no callback later', async () => {
+    const fetcher = jest.fn(async () => channel());
+    const { unsubscribe, calls, statuses } = await subscribe(fetcher);
+    const [eventSource] = ClosableEventSource.instances;
+
+    unsubscribe();
+
+    expect(eventSource.readyState).toBe(2);
+    expect(statuses).toEqual(['connecting', 'connected', 'closed']);
+
+    const callsBefore = [...calls];
+    unsubscribe();
+    eventSource.listeners.update({ data: '{}' });
+    eventSource.listeners.channelError({ data: '{}' });
+    eventSource.listeners.onerror({});
+    await wait(STATUS_CHECK);
+
+    expect(calls).toEqual(callsBefore);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the channel that a reconnection opens', async () => {
+    const fetcher = jest.fn(async () => channel());
+    const { unsubscribe, calls, statuses } = await subscribe(fetcher);
+
+    ClosableEventSource.instances[0].close();
+    await wait(STATUS_CHECK);
+    expect(ClosableEventSource.instances).toHaveLength(2);
+    const eventSource = ClosableEventSource.instances[1];
+    expect(eventSource.readyState).toBe(1);
+
+    unsubscribe();
+
+    expect(eventSource.readyState).toBe(2);
+    expect(statuses.slice(-2)).toEqual(['connected', 'closed']);
+
+    const callsBefore = [...calls];
+    eventSource.listeners.update({ data: '{}' });
+    await wait(STATUS_CHECK);
+
+    expect(calls).toEqual(callsBefore);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a reconnection that waits', async () => {
+    const fetcher = jest.fn(async () => channel());
+    const { unsubscribe, calls, statuses } = await subscribe(fetcher, 200);
+
+    ClosableEventSource.instances[0].close();
+    await wait(STATUS_CHECK);
+    expect(statuses).toEqual(['connecting', 'connected', 'closed']);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    const callsBefore = [...calls];
+    unsubscribe();
+    await wait(300);
+
+    expect(calls).toEqual(callsBefore);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(ClosableEventSource.instances).toHaveLength(1);
+  });
+
+  it.each([
+    ['gives a channel', () => channel()],
+    ['has a server error', () => new Response('{}', { status: 500 })],
+    ['is refused', () => new Response('{}', { status: 401 })],
+  ])(
+    'stops during a request for a new channel that %s',
+    async (_description, response) => {
+      const pending = pDefer<Response>();
+      const fetcher = jest
+        .fn<Promise<Response>, []>(() => pending.promise)
+        .mockImplementationOnce(async () => channel());
+      const { unsubscribe, calls, statuses } = await subscribe(fetcher);
+
+      ClosableEventSource.instances[0].close();
+      await wait(STATUS_CHECK);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      unsubscribe();
+      expect(statuses.slice(-2)).toEqual(['connecting', 'closed']);
+
+      const callsBefore = [...calls];
+      pending.resolve(response());
+      await wait(100);
+
+      expect(calls).toEqual(callsBefore);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(
+        ClosableEventSource.instances.filter((e) => e.readyState !== 2),
+      ).toEqual([]);
+    },
+  );
+
+  it('stops when a callback calls it', async () => {
+    const fetcher = jest.fn(async () => channel());
+    let unsubscribe = () => {};
+    const statuses: string[] = [];
+    ClosableEventSource.instances = [];
+
+    unsubscribe = await subscribeToQuery({
+      query: '{ allBlogPosts(first: 1) { title } }',
+      token: 'XXX',
+      reconnectionPeriod: 10,
+      fetcher,
+      eventSourceClass: ClosableEventSource as unknown as Options<
+        unknown,
+        unknown
+      >['eventSourceClass'],
+      onUpdate: () => {},
+      onStatusChange: (status) => {
+        statuses.push(status);
+        if (status === 'closed') {
+          unsubscribe();
+        }
+      },
+    });
+
+    ClosableEventSource.instances[0].close();
+    await wait(STATUS_CHECK);
+
+    expect(statuses).toEqual(['connecting', 'connected', 'closed']);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a channel that closes before it opens', () => {
+  /** Starts a subscription whose first channels close before they open. */
+  const subscribe = (failures: number, responses: Array<() => Response>) => {
+    ClosableEventSource.instances = [];
+    ClosableEventSource.failures = failures;
+    const statuses: string[] = [];
+    const errors: unknown[] = [];
+    const settled = jest.fn();
+    const fetcher = jest.fn(async () => {
+      const next = responses.shift();
+      if (!next) {
+        throw new Error('Unexpected request');
+      }
+      return next();
+    });
+
+    const promise = subscribeToQuery({
+      query: '{ allBlogPosts(first: 1) { title } }',
+      token: 'XXX',
+      reconnectionPeriod: 10,
+      fetcher,
+      eventSourceClass: ClosableEventSource as unknown as Options<
+        unknown,
+        unknown
+      >['eventSourceClass'],
+      onUpdate: () => {},
+      onStatusChange: (status) => statuses.push(status),
+      onError: (event) => errors.push(event.data),
+    });
+    promise.then(
+      (unsubscribe) => settled('resolved', unsubscribe),
+      (error) => settled('rejected', error),
+    );
+
+    return { settled, statuses, errors, fetcher };
+  };
+
+  const serverError = () => new Response('{}', { status: 500 });
+  const refused = () => new Response('{}', { status: 401 });
+
+  it.each([
+    ['the second channel opens', 1, [channel, channel]],
+    ['the third channel opens', 2, [channel, channel, channel]],
+    ['a channel opens after a 500', 1, [channel, serverError, channel]],
+  ])('resolves when %s', async (_description, failures, responses) => {
+    const { settled, statuses, fetcher } = subscribe(failures, [...responses]);
+
+    await wait(200);
+    expect(settled).not.toHaveBeenCalled();
+
+    await wait(700);
+    expect(settled).toHaveBeenCalledTimes(1);
+    const [outcome, unsubscribe] = settled.mock.calls[0];
+    expect(outcome).toBe('resolved');
+    const { instances } = ClosableEventSource;
+    const last = instances[instances.length - 1];
+    expect(last.readyState).toBe(1);
+
+    unsubscribe();
+    expect(last.readyState).toBe(2);
+    expect(statuses.slice(-2)).toEqual(['connected', 'closed']);
+
+    await wait(400);
+    expect(fetcher).toHaveBeenCalledTimes(responses.length);
+  });
+
+  // Jest fails a test that has an unhandled rejection.
+  it.each([
+    ['the second request', 1, [channel, refused], 1],
+    ['the third request', 2, [channel, channel, refused], 1],
+    ['the request after a 500', 1, [channel, serverError, refused], 2],
+  ])(
+    'rejects once when the server refuses %s',
+    async (_description, failures, responses, errorCount) => {
+      const { settled, errors, fetcher } = subscribe(failures, [...responses]);
+
+      await wait(900);
+
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledWith(
+        'rejected',
+        expect.any(RequestRefusedError),
+      );
+      expect(errors).toHaveLength(errorCount);
+      expect(errors[errorCount - 1]).toBe(settled.mock.calls[0][1]);
+      expect(fetcher).toHaveBeenCalledTimes(responses.length);
+    },
+  );
+
+  it('stays pending while the server has errors', async () => {
+    const { settled, fetcher } = subscribe(0, [
+      serverError,
+      serverError,
+      serverError,
+      channel,
+    ]);
+
+    await wait(35);
+    expect(fetcher.mock.calls.length).toBeGreaterThan(1);
+    expect(settled).not.toHaveBeenCalled();
+
+    await wait(200);
+    expect(settled).toHaveBeenCalledWith('resolved', expect.any(Function));
+    settled.mock.calls[0][1]();
   });
 });
 
