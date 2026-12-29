@@ -1,14 +1,14 @@
 import { parse } from '@0no-co/graphql.web';
 import type { TypedDocumentNode } from '@graphql-typed-document-node/core';
 import pDefer from 'p-defer';
-import { RequestRefusedError, ServerError } from '../../errors';
+import { RequestRefusedError, ServerError } from '../../errors.js';
 import {
   type ChannelErrorData,
   type DistributiveOmit,
   type EventData,
   type Options,
   subscribeToQuery,
-} from '../index';
+} from '../index.js';
 
 type FakeFetchOptions = {
   /** The number of 500 errors to generate, default: 1 **/

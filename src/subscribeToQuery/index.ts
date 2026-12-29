@@ -3,9 +3,9 @@ import {
   type BuildRequestHeadersOptions,
   buildRequestInit,
 } from '@datocms/cda-client';
-import type { TypedDocumentNode } from '../TypedDocumentNode';
-import { RequestRefusedError } from '../errors';
-import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel';
+import type { TypedDocumentNode } from '../TypedDocumentNode.js';
+import { RequestRefusedError } from '../errors.js';
+import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel.js';
 
 export type UpdateData<QueryResult> = {
   /** The raw GraphQL response */

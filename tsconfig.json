@@ -3,6 +3,7 @@
     "declaration": true,
     "declarationDir": "dist/types",
     "outDir": "dist/cjs",
+    "target": "es2017",
     "module": "commonjs",
     "noImplicitAny": true,
     "lib": ["es2017", "es7", "es6", "dom"],

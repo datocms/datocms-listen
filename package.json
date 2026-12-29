@@ -6,6 +6,16 @@
   "main": "dist/cjs/index.js",
   "module": "dist/esm/index.js",
   "typings": "dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    },
+    "./dist/*": "./dist/*",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
   "sideEffects": false,
   "repository": {
     "type": "git",
@@ -33,7 +43,7 @@
     "vite": "^3.1.0"
   },
   "scripts": {
-    "build": "rimraf dist && tsc && tsc --project ./tsconfig.esnext.json",
+    "build": "rimraf dist && tsc && tsc --project ./tsconfig.esnext.json && echo '{\"type\":\"module\",\"sideEffects\":false}' > dist/esm/package.json",
     "watch": "rimraf dist && tsc --watch",
     "prepare": "npm run test && npm run build",
     "test": "jest --coverage --forceExit",
@@ -53,6 +63,9 @@
     "setupFiles": ["raf/polyfill"],
     "coverageReporters": ["html", "text"],
     "roots": ["src"],
+    "moduleNameMapper": {
+      "^(\\.{1,2}/.*)\\.js$": "$1"
+    },
     "testRegex": "/__tests__/.*\\.(ts|tsx|js)$"
   },
   "dependencies": {
