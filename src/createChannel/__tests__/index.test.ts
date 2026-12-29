@@ -5,7 +5,7 @@ import {
   ServerError,
   type TypedDocumentNode,
   createChannel,
-} from '../../index';
+} from '../../index.js';
 
 const query = '{ allBlogPosts(first: 1) { title } }';
 const channelUrl = 'https://graphql-listen.datocms.com/channels/foo';

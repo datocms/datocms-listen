@@ -2,7 +2,7 @@ import {
   InvalidResponseError,
   RequestRefusedError,
   ServerError,
-} from './errors';
+} from './errors.js';
 
 export const DEFAULT_BASE_URL = 'https://graphql-listen.datocms.com';
 

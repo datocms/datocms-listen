@@ -2,8 +2,8 @@ import {
   type BuildRequestInitOptions,
   buildRequestInit,
 } from '@datocms/cda-client';
-import type { TypedDocumentNode } from '../TypedDocumentNode';
-import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel';
+import type { TypedDocumentNode } from '../TypedDocumentNode.js';
+import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel.js';
 
 export type CreateChannelOptions<QueryVariables = unknown> =
   BuildRequestInitOptions<QueryVariables> & {
