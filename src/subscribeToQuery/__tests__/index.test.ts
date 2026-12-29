@@ -405,6 +405,53 @@ describe('subscribeToQuery', () => {
       expect(init?.headers).toHaveProperty('Authorization', 'Bearer XXX');
     });
 
+    it('with only a project ID: sends X-Site-Id and no Authorization header', async () => {
+      const fetcher = makeFetcher();
+
+      await register({ query, projectId: '12345', fetcher });
+
+      const [url, init] = fetcher.mock.calls[0];
+      expect(url).toBe('https://graphql-listen.datocms.com');
+      expect(init?.headers).toStrictEqual({
+        Accept: 'application/json',
+        'X-Site-Id': '12345',
+      });
+    });
+
+    it('with a token and a project ID: sends the two headers', async () => {
+      const fetcher = makeFetcher();
+
+      await register({ query, token: 'XXX', projectId: '12345', fetcher });
+
+      expect(fetcher.mock.calls[0][1]?.headers).toStrictEqual({
+        Accept: 'application/json',
+        Authorization: 'Bearer XXX',
+        'X-Site-Id': '12345',
+      });
+    });
+
+    // The server refuses `includeDrafts` without a token, and the types refuse
+    // it. For callers that do not use the types, the client sends it, and the
+    // server gives the error.
+    it('with only a project ID: sends the other options to the server', async () => {
+      const fetcher = makeFetcher();
+
+      await register({
+        query,
+        projectId: '12345',
+        includeDrafts: true,
+        environment: 'foobar',
+        fetcher,
+      } as unknown as Options<unknown, unknown>);
+
+      expect(fetcher.mock.calls[0][1]?.headers).toStrictEqual({
+        Accept: 'application/json',
+        'X-Site-Id': '12345',
+        'X-Include-Drafts': 'true',
+        'X-Environment': 'foobar',
+      });
+    });
+
     it('with a channel creation URL: sends only the query and the variables', async () => {
       const fetcher = makeFetcher();
 
@@ -478,16 +525,25 @@ describe('subscribeToQuery', () => {
     });
 
     it.each([
-      ['no token', {}, 'The `token` option is required'],
+      [
+        'no channel creation URL, token or project ID',
+        {},
+        'One of the `channelCreationUrl`, `token` and `projectId` options is required',
+      ],
       [
         'a base URL and no token',
         { baseUrl: 'https://listen.example.com' },
-        'The `token` option is required',
+        'is required',
       ],
       [
         'a token and a channel creation URL',
         { token: 'XXX', channelCreationUrl },
-        'exclude each other',
+        'excludes `token` and `projectId`',
+      ],
+      [
+        'a project ID and a channel creation URL',
+        { projectId: '12345', channelCreationUrl },
+        'excludes `token` and `projectId`',
       ],
     ])(
       'with %s: rejects, and sends no request',
@@ -1255,6 +1311,7 @@ describe('the attempts of a subscription', () => {
 // functions are never called.
 describe('the types of the options', () => {
   const maybeToken = undefined as string | undefined;
+  const draftMode = false as boolean;
   const query = '{ allBlogPosts(first: 1) { title } }';
   const baseUrl = 'https://listen.example.com';
   const channelCreationUrl = '/api/realtime-subscriptions';
@@ -1271,17 +1328,45 @@ describe('the types of the options', () => {
       contentLink: 'v1',
     });
     subscribeToQuery({ query, onUpdate, channelCreationUrl });
+    subscribeToQuery({ query, onUpdate, projectId: '1' });
+    subscribeToQuery({ query, onUpdate, projectId: '1', baseUrl });
+    subscribeToQuery({ query, onUpdate, projectId: '1', includeDrafts: false });
+    subscribeToQuery({ query, onUpdate, projectId: '1', token: maybeToken });
+    subscribeToQuery({
+      query,
+      onUpdate,
+      token: 'XXX',
+      projectId: '1',
+      includeDrafts: draftMode,
+      contentLink: 'v1',
+    });
+  }
+
+  // The server accepts these options only with a token.
+  function _refusedCallsWithNoToken() {
+    const options = { query, onUpdate, projectId: '1' };
+
+    // @ts-expect-error draft records need a token
+    subscribeToQuery({ ...options, includeDrafts: true });
+    // @ts-expect-error draft records need a token, and the option is possibly true
+    subscribeToQuery({ ...options, includeDrafts: draftMode });
+    // @ts-expect-error Content Link needs a token
+    subscribeToQuery({ ...options, contentLink: 'v1' });
+    // @ts-expect-error draft records need a token, and the token is possibly undefined
+    subscribeToQuery({ ...options, token: maybeToken, includeDrafts: true });
   }
 
   function _refusedCalls() {
-    // @ts-expect-error no token and no channel creation URL
+    // @ts-expect-error no channel creation URL, token or project ID
     subscribeToQuery({ query, onUpdate });
-    // @ts-expect-error the token is possibly undefined
+    // @ts-expect-error the token is possibly undefined, and there is no project ID
     subscribeToQuery({ query, onUpdate, token: maybeToken });
-    // @ts-expect-error a base URL needs a token
+    // @ts-expect-error a base URL needs a token or a project ID
     subscribeToQuery({ query, onUpdate, baseUrl });
     // @ts-expect-error a token and a channel creation URL
     subscribeToQuery({ query, onUpdate, token: 'XXX', channelCreationUrl });
+    // @ts-expect-error a project ID and a channel creation URL
+    subscribeToQuery({ query, onUpdate, projectId: '1', channelCreationUrl });
     // @ts-expect-error a base URL and a channel creation URL
     subscribeToQuery({ query, onUpdate, baseUrl, channelCreationUrl });
   }
@@ -1316,13 +1401,14 @@ describe('the types of the options', () => {
   function _wrapperWithOmit(
     options: Omit<Options<unknown, unknown>, 'onUpdate'>,
   ) {
-    // @ts-expect-error `Omit` merges the union, thus the token and the channel creation URL are optional
+    // @ts-expect-error `Omit` merges the union, thus the channel creation URL, the token and the project ID are optional
     return subscribeToQuery({ ...options, onUpdate });
   }
 
   it('compile', () => {
     expect(typeof _acceptedCalls).toBe('function');
     expect(typeof _refusedCalls).toBe('function');
+    expect(typeof _refusedCallsWithNoToken).toBe('function');
     expect(typeof _refusedHeaderOptions).toBe('function');
     expect(typeof _wrapperWithDistributiveOmit).toBe('function');
     expect(typeof _wrapperWithOmit).toBe('function');

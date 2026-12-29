@@ -133,11 +133,50 @@ describe('createChannel', () => {
     });
   });
 
-  it('rejects with no token, and sends no request', async () => {
+  it('with only a project ID: sends X-Site-Id and no Authorization header', async () => {
+    const fetchFn = makeFetch();
+
+    await createChannel(query, { projectId: '12345', fetchFn });
+
+    expect(fetchFn.mock.calls[0][1]?.headers).toStrictEqual({
+      Accept: 'application/json',
+      'X-Site-Id': '12345',
+    });
+  });
+
+  it('with a token and a project ID: sends the two headers', async () => {
+    const fetchFn = makeFetch();
+
+    await createChannel(query, {
+      token: 'XXX',
+      projectId: '12345',
+      includeDrafts: true,
+      fetchFn,
+    });
+
+    expect(fetchFn.mock.calls[0][1]?.headers).toStrictEqual({
+      Accept: 'application/json',
+      Authorization: 'Bearer XXX',
+      'X-Site-Id': '12345',
+      'X-Include-Drafts': 'true',
+    });
+  });
+
+  // The compiler checks this call. The function is never called.
+  it('refuses draft records with no token, in the types', () => {
+    function _refusedCall() {
+      // @ts-expect-error draft records need a token
+      createChannel(query, { projectId: '12345', includeDrafts: true });
+    }
+
+    expect(typeof _refusedCall).toBe('function');
+  });
+
+  it('rejects with no token and no project ID, and sends no request', async () => {
     const fetchFn = makeFetch();
 
     await expect(
-      // @ts-expect-error the token is required
+      // @ts-expect-error a token or a project ID is required
       createChannel(query, { fetchFn }),
     ).rejects.toThrow('The `token` option is required');
 
