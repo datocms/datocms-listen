@@ -234,7 +234,7 @@ Some points to know about the route:
 
 It returns a `Promise<{ url: string }>`. The `query` argument is a string or a [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node).
 
-It accepts the `token` (required), `variables`, `includeDrafts`, `excludeInvalid`, `environment`, `contentLink`, `baseEditingUrl` and `baseUrl` options of `subscribeToQuery()`, and these options:
+It accepts the `token` (required, except with the `projectId` of a public project), `projectId`, `variables`, `includeDrafts`, `excludeInvalid`, `environment`, `contentLink`, `baseEditingUrl` and `baseUrl` options of `subscribeToQuery()`, and these options:
 
 | prop               | type                                                                                | required | description                                                                                                             | default |
 | ------------------ | ----------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |

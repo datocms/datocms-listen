@@ -1,12 +1,20 @@
-import {
-  type BuildRequestInitOptions,
-  buildRequestInit,
-} from '@datocms/cda-client';
+import type { BuildRequestInitOptions } from '@datocms/cda-client';
 import type { TypedDocumentNode } from '../TypedDocumentNode.js';
 import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel.js';
+import {
+  type ProjectIdHeaderOptions,
+  type TokenHeaderOptions,
+  buildRegistrationRequestInit,
+} from '../registrationRequest.js';
 
-export type CreateChannelOptions<QueryVariables = unknown> =
-  BuildRequestInitOptions<QueryVariables> & {
+export type CreateChannelOptions<QueryVariables = unknown> = (
+  | TokenHeaderOptions
+  | ProjectIdHeaderOptions
+) &
+  Pick<
+    BuildRequestInitOptions<QueryVariables>,
+    'variables' | 'requestInitOptions'
+  > & {
     /** The base URL to use to perform the registration request (defaults to `https://graphql-listen.datocms.com`) */
     baseUrl?: string;
     /** A fetch function to be used instead of the default `fetch` */
@@ -37,11 +45,13 @@ export async function createChannel<
 >(
   /** The GraphQL query to subscribe, or a TypedDocumentNode */
   query: string | TypedDocumentNode<QueryResult, QueryVariables>,
-  /** The API token, the variables and the other options of the request */
+  /** The API token or the project ID, the variables and the other options of the request */
   options: CreateChannelOptions<QueryVariables>,
 ): Promise<Channel> {
-  if (!options.token) {
-    throw new Error('The `token` option is required.');
+  if (!options.token && !options.projectId) {
+    throw new Error(
+      'The `token` option is required. To read a public project with no token, set `projectId`.',
+    );
   }
 
   const fetchFn =
@@ -55,7 +65,7 @@ export async function createChannel<
 
   const { url } = await registerChannel(
     options.baseUrl || DEFAULT_BASE_URL,
-    buildRequestInit(query, options),
+    buildRegistrationRequestInit(query, options),
     fetchFn,
   );
 
