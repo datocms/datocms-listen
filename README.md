@@ -22,7 +22,7 @@ npm install datocms-listen
 
 ## Example
 
-Import `subscribeToQuery` from `datocms-listen` and use it inside your components like this:
+Import `subscribeToQuery` from `datocms-listen` and use it inside your components like this. `channelCreationUrl` is a [route of your site](#keep-the-api-token-on-your-server) that has the API token:
 
 ```js
 import { subscribeToQuery } from "datocms-listen";
@@ -37,8 +37,7 @@ const unsubscribe = await subscribeToQuery({
     }
   `,
   variables: { first: 10 },
-  token: "YOUR_TOKEN",
-  includeDrafts: true,
+  channelCreationUrl: "/api/realtime-subscriptions",
   onUpdate: (update) => {
     // response is the GraphQL response
     console.log(update.response.data);
@@ -85,7 +84,8 @@ const unsubscribe = await subscribeToQuery({
 | prop               | type                                                                                       | required           | description                                                                                      | default                              |
 | ------------------ | ------------------------------------------------------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | query              | string \| [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node) | :white_check_mark: | The GraphQL query to subscribe                                                                   |                                      |
-| token              | string                                                                                     | :white_check_mark: | DatoCMS API token to use                                                                         |                                      |
+| channelCreationUrl | string                                                                                     | unless `token` is set | The URL of the [route of your site](#keep-the-api-token-on-your-server) that creates the channel |                                      |
+| token              | string                                                                                     | unless `channelCreationUrl` is set | DatoCMS API token to use, in place of `channelCreationUrl` (see below)                           |                                      |
 | onUpdate           | function                                                                                   | :white_check_mark: | Callback function to receive query update events                                                 |                                      |
 | onChannelError     | function                                                                                   | :x:                | Callback function to receive channelError events                                                 |                                      |
 | onStatusChange     | function                                                                                   | :x:                | Callback function to receive status change events                                                |                                      |
@@ -102,6 +102,8 @@ const unsubscribe = await subscribeToQuery({
 | fetcher            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)        | :x:                | The fetch function to use to perform the registration query                                      | window.fetch                         |
 | eventSourceClass   | an [EventSource-like](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) class  | :x:                | The EventSource class to use to open up the SSE connection                                       | window.EventSource                   |
 | baseUrl            | string                                                                                     | :x:                | The base URL to use to perform the query                                                         | `https://graphql-listen.datocms.com` |
+
+`token` is for code that runs on a server, for tests and for client-only apps: with no server, an app cannot keep a token secret.
 
 ## Events
 
@@ -154,6 +156,85 @@ The `event` argument has the following properties:
 ## Return value
 
 The function returns a `Promise<() => void>`. You can call the function to gracefully close the SSE channel.
+
+## Keep the API token on your server
+
+On a website, the API token stays on the server, for visitors and for editors in Draft Mode. The browser asks a route of your site for a channel, and the route calls `createChannel()` with the token. The browser then opens the URL of the channel, which contains no token.
+
+For example, a route that uses the standard `Request` and `Response`:
+
+```js
+// The handler of /api/realtime-subscriptions
+import { createChannel, RequestRefusedError } from "datocms-listen";
+import { isDraftModeSession } from "./draft-mode";
+
+export async function POST(request) {
+  const body = await request.json().catch(() => null);
+
+  if (typeof body?.query !== "string") {
+    return new Response("Invalid request body", { status: 400 });
+  }
+
+  // The same check that your pages use, and never a value from the body
+  const includeDrafts = await isDraftModeSession(request);
+
+  try {
+    const { url } = await createChannel(body.query, {
+      variables: body.variables,
+      token: process.env.DATOCMS_READONLY_API_TOKEN,
+      includeDrafts,
+    });
+
+    return Response.json({ url });
+  } catch (error) {
+    if (error instanceof RequestRefusedError) {
+      // With a 4xx status, the browser does not try again
+      return new Response(null, { status: error.response.status });
+    }
+
+    throw error;
+  }
+}
+```
+
+In the browser, set `channelCreationUrl` to this route:
+
+```js
+import { subscribeToQuery } from "datocms-listen";
+
+const unsubscribe = await subscribeToQuery({
+  channelCreationUrl: "/api/realtime-subscriptions",
+  query: `{ allBlogPosts { title } }`,
+  onUpdate: (update) => {
+    console.log(update.response.data);
+  },
+});
+```
+
+Some points to know about the route:
+
+- **The route sets the options.** The browser sends only the query and its variables. Give `createChannel()` the same options that your pages use, such as `environment`, `excludeInvalid` and `contentLink`. Make the same access checks too, such as a login: without them, the route gives the content to everyone.
+- **Make a new channel for each request.** The browser must open the URL within 15 seconds, and it calls the route again each time it reconnects. Do not cache the response.
+- **On another origin**, the CORS policy of the route must allow the `Content-Type` request header.
+
+### `createChannel(query, options)`
+
+It returns a `Promise<{ url: string }>`. The `query` argument is a string or a [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node).
+
+It accepts the `token` (required), `variables`, `includeDrafts`, `excludeInvalid`, `environment`, `contentLink`, `baseEditingUrl` and `baseUrl` options of `subscribeToQuery()`, and these options:
+
+| prop               | type                                                                                | required | description                                                                                                              | default |
+| ------------------ | ----------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
+| fetchFn            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) | :x:      | The fetch function to use to perform the registration request                                                            | fetch   |
+| requestInitOptions | `Partial<RequestInit>`                                                              | :x:      | Additional options for the fetch function, such as `signal` or `cache`. They cannot change the method, headers and body |         |
+
+It rejects with one of these errors, which have the HTTP response in the `response` property:
+
+- `RequestRefusedError`: the status is 3xx or 4xx, for example 401 (the token is missing) or 429 (too many requests)
+- `ServerError`: the status is 5xx
+- `InvalidResponseError`: the response is not JSON
+
+A token or a query that is not valid does not refuse the request: the channel opens, and `subscribeToQuery()` receives the error in `onChannelError`.
 
 ## Releasing (maintainers)
 
