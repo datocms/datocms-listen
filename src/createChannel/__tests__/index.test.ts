@@ -3,6 +3,7 @@ import {
   InvalidResponseError,
   RequestRefusedError,
   ServerError,
+  TooManyRequestsError,
   type TypedDocumentNode,
   createChannel,
 } from '../../index.js';
@@ -145,7 +146,7 @@ describe('createChannel', () => {
 
   it.each([
     [401, RequestRefusedError],
-    [429, RequestRefusedError],
+    [429, TooManyRequestsError],
     [500, ServerError],
   ])('rejects on status %d, with no retry', async (status, errorClass) => {
     const response = new Response('{}', { status });
@@ -158,6 +159,35 @@ describe('createChannel', () => {
     expect(error).toBeInstanceOf(errorClass);
     expect(error.response).toBe(response);
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { error: 'unauthorized' },
+    { url: '' },
+    { url: 42 },
+    { url: null },
+    null,
+    [],
+  ])('refuses the body %j', async (body) => {
+    const fetchFn = makeFetch(jsonResponse(body));
+
+    await expect(
+      createChannel(query, { token: 'XXX', fetchFn }),
+    ).rejects.toBeInstanceOf(InvalidResponseError);
+  });
+
+  it('refuses a body that does not parse', async () => {
+    const response = new Response('{"url":', {
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    const error = await createChannel(query, {
+      token: 'XXX',
+      fetchFn: makeFetch(response),
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InvalidResponseError);
+    expect(error.response).toBe(response);
   });
 
   it.each([

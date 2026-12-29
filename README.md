@@ -81,27 +81,27 @@ const unsubscribe = await subscribeToQuery({
 
 ## Initialization options
 
-| prop               | type                                                                                       | required           | description                                                                                      | default                              |
-| ------------------ | ------------------------------------------------------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
-| query              | string \| [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node) | :white_check_mark: | The GraphQL query to subscribe                                                                   |                                      |
-| channelCreationUrl | string                                                                                     | unless `token` is set | The URL of the [route of your site](#keep-the-api-token-on-your-server) that creates the channel |                                      |
+| prop               | type                                                                                       | required                           | description                                                                                      | default                              |
+| ------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| query              | string \| [`TypedDocumentNode`](https://github.com/dotansimha/graphql-typed-document-node) | :white_check_mark:                 | The GraphQL query to subscribe                                                                   |                                      |
+| channelCreationUrl | string                                                                                     | unless `token` is set              | The URL of the [route of your site](#keep-the-api-token-on-your-server) that creates the channel |                                      |
 | token              | string                                                                                     | unless `channelCreationUrl` is set | DatoCMS API token to use, in place of `channelCreationUrl` (see below)                           |                                      |
-| onUpdate           | function                                                                                   | :white_check_mark: | Callback function to receive query update events                                                 |                                      |
-| onChannelError     | function                                                                                   | :x:                | Callback function to receive channelError events                                                 |                                      |
-| onStatusChange     | function                                                                                   | :x:                | Callback function to receive status change events                                                |                                      |
-| onError            | function                                                                                   | :x:                | Callback function to receive error events                                                        |                                      |
-| onEvent            | function                                                                                   | :x:                | Callback function to receive other events                                                        |                                      |
-| variables          | Object                                                                                     | :x:                | GraphQL variables for the query                                                                  |                                      |
-| includeDrafts      | boolean                                                                                    | :x:                | If true, draft records will be returned                                                          |                                      |
-| excludeInvalid     | boolean                                                                                    | :x:                | If true, invalid records will be filtered out                                                    |                                      |
-| environment        | string                                                                                     | :x:                | The name of the DatoCMS environment where to perform the query (defaults to primary environment) |                                      |
-| contentLink        | `'vercel-1'` or `undefined`                                                                | :x:                | If true, embed metadata that enable Content Link                                                 |                                      |
-| baseEditingUrl     | string                                                                                     | :x:                | The base URL of the DatoCMS project                                                              |                                      |
-| cacheTags          | boolean                                                                                    | :x:                | If true, receive the Cache Tags associated with the query                                        |                                      |
-| reconnectionPeriod | number                                                                                     | :x:                | In case of network errors, the period (in ms) to wait to reconnect                               | 1000                                 |
-| fetcher            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)        | :x:                | The fetch function to use to perform the registration query                                      | window.fetch                         |
-| eventSourceClass   | an [EventSource-like](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) class  | :x:                | The EventSource class to use to open up the SSE connection                                       | window.EventSource                   |
-| baseUrl            | string                                                                                     | :x:                | The base URL to use to perform the query                                                         | `https://graphql-listen.datocms.com` |
+| onUpdate           | function                                                                                   | :white_check_mark:                 | Callback function to receive query update events                                                 |                                      |
+| onChannelError     | function                                                                                   | :x:                                | Callback function to receive channelError events                                                 |                                      |
+| onStatusChange     | function                                                                                   | :x:                                | Callback function to receive status change events                                                |                                      |
+| onError            | function                                                                                   | :x:                                | Callback function to receive error events                                                        |                                      |
+| onEvent            | function                                                                                   | :x:                                | Callback function to receive other events                                                        |                                      |
+| variables          | Object                                                                                     | :x:                                | GraphQL variables for the query                                                                  |                                      |
+| includeDrafts      | boolean                                                                                    | :x:                                | If true, draft records will be returned                                                          |                                      |
+| excludeInvalid     | boolean                                                                                    | :x:                                | If true, invalid records will be filtered out                                                    |                                      |
+| environment        | string                                                                                     | :x:                                | The name of the DatoCMS environment where to perform the query (defaults to primary environment) |                                      |
+| contentLink        | `'v1'`, `'vercel-v1'` or `undefined`                                                       | :x:                                | If true, embed metadata that enable Content Link                                                 |                                      |
+| baseEditingUrl     | string                                                                                     | :x:                                | The base URL of the DatoCMS project                                                              |                                      |
+| returnCacheTags    | boolean                                                                                    | :x:                                | If true, receive the Cache Tags associated with the query                                        |                                      |
+| reconnectionPeriod | number                                                                                     | :x:                                | In case of network errors, the period (in ms) to wait to reconnect                               | 1000                                 |
+| fetcher            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)        | :x:                                | The fetch function to use to perform the registration query                                      | window.fetch                         |
+| eventSourceClass   | an [EventSource-like](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) class  | :x:                                | The EventSource class to use to open up the SSE connection                                       | window.EventSource                   |
+| baseUrl            | string                                                                                     | :x:                                | The base URL to use to perform the query                                                         | `https://graphql-listen.datocms.com` |
 
 `token` is for code that runs on a server, for tests and for client-only apps: with no server, an app cannot keep a token secret.
 
@@ -121,7 +121,7 @@ The `status` argument represents the state of the server-sent events connection.
 
 - `connecting`: the subscription channel is trying to connect
 - `connected`: the channel is open, we're receiving live updates
-- `closed`: the channel has been permanently closed due to a fatal error (i.e. an invalid query)
+- `closed`: the channel is closed, until the next attempt to connect or, after a fatal error (i.e. an invalid query), permanently
 
 ### `onChannelError(errorData: ChannelErrorData)`
 
@@ -129,8 +129,8 @@ The `errorData` argument has the following properties:
 
 | prop     | type    | description                                                        |
 | -------- | ------- | ------------------------------------------------------------------ |
-| code     | string  | The code of the error (i.e. `INVALID_QUERY`)                        |
-| message  | string  | A human-friendly message explaining the error                     |
+| code     | string  | The code of the error (i.e. `INVALID_QUERY`)                       |
+| message  | string  | A human-friendly message explaining the error                      |
 | fatal    | boolean | If true, the channel has been closed and will not reconnect        |
 | response | Object  | The raw response returned by the endpoint, if available (optional) |
 
@@ -146,11 +146,11 @@ This function is called when other events occur.
 
 The `event` argument has the following properties:
 
-| prop       | type     | description                                    |
-| ---------- | -------- | ---------------------------------------------- |
-| status     | string   | The current connection status (see above)      |
-| channelUrl | string   | The current channel URL                        |
-| message    | string   | A human-friendly message explaining the event  |
+| prop       | type     | description                                     |
+| ---------- | -------- | ----------------------------------------------- |
+| status     | string   | The current connection status (see above)       |
+| channelUrl | string   | The current channel URL                         |
+| message    | string   | A human-friendly message explaining the event   |
 | response   | Response | The HTTP response from the registration request |
 
 ## Return value
@@ -165,7 +165,11 @@ For example, a route that uses the standard `Request` and `Response`:
 
 ```js
 // The handler of /api/realtime-subscriptions
-import { createChannel, RequestRefusedError } from "datocms-listen";
+import {
+  createChannel,
+  RequestRefusedError,
+  TooManyRequestsError,
+} from "datocms-listen";
 import { isDraftModeSession } from "./draft-mode";
 
 export async function POST(request) {
@@ -187,9 +191,17 @@ export async function POST(request) {
 
     return Response.json({ url });
   } catch (error) {
-    if (error instanceof RequestRefusedError) {
-      // With a 4xx status, the browser does not try again
-      return new Response(null, { status: error.response.status });
+    if (
+      error instanceof RequestRefusedError ||
+      error instanceof TooManyRequestsError
+    ) {
+      // The browser tries again after a 429, and stops after another 4xx status
+      const retryAfter = error.response.headers.get("Retry-After");
+
+      return new Response(null, {
+        status: error.response.status,
+        headers: retryAfter ? { "Retry-After": retryAfter } : {},
+      });
     }
 
     throw error;
@@ -215,7 +227,7 @@ Some points to know about the route:
 
 - **The route sets the options.** The browser sends only the query and its variables. Give `createChannel()` the same options that your pages use, such as `environment`, `excludeInvalid` and `contentLink`. Make the same access checks too, such as a login: without them, the route gives the content to everyone.
 - **Make a new channel for each request.** The browser must open the URL within 15 seconds, and it calls the route again each time it reconnects. Do not cache the response.
-- **On another origin**, the CORS policy of the route must allow the `Content-Type` request header.
+- **On another origin**, the CORS policy of the route must allow the `Content-Type` request header, and expose the `Retry-After` response header.
 
 ### `createChannel(query, options)`
 
@@ -223,16 +235,19 @@ It returns a `Promise<{ url: string }>`. The `query` argument is a string or a [
 
 It accepts the `token` (required), `variables`, `includeDrafts`, `excludeInvalid`, `environment`, `contentLink`, `baseEditingUrl` and `baseUrl` options of `subscribeToQuery()`, and these options:
 
-| prop               | type                                                                                | required | description                                                                                                              | default |
-| ------------------ | ----------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
-| fetchFn            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) | :x:      | The fetch function to use to perform the registration request                                                            | fetch   |
+| prop               | type                                                                                | required | description                                                                                                             | default |
+| ------------------ | ----------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
+| fetchFn            | a [fetch-like function](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) | :x:      | The fetch function to use to perform the registration request                                                           | fetch   |
 | requestInitOptions | `Partial<RequestInit>`                                                              | :x:      | Additional options for the fetch function, such as `signal` or `cache`. They cannot change the method, headers and body |         |
 
-It rejects with one of these errors, which have the HTTP response in the `response` property:
+When the response does not give a channel URL, it rejects with one of these errors, which have the HTTP response in the `response` property:
 
-- `RequestRefusedError`: the status is 3xx or 4xx, for example 401 (the token is missing) or 429 (too many requests)
+- `RequestRefusedError`: the status is 3xx or 4xx, but not 429. For example, 401 when the token is missing
+- `TooManyRequestsError`: the status is 429
 - `ServerError`: the status is 5xx
-- `InvalidResponseError`: the response is not JSON
+- `InvalidResponseError`: the response is not JSON, or has no `url`
+
+Other errors, such as a network failure, have no `response` property.
 
 A token or a query that is not valid does not refuse the request: the channel opens, and `subscribeToQuery()` receives the error in `onChannelError`.
 

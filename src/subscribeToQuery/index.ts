@@ -4,7 +4,11 @@ import {
   buildRequestInit,
 } from '@datocms/cda-client';
 import type { TypedDocumentNode } from '../TypedDocumentNode.js';
-import { RequestRefusedError } from '../errors.js';
+import {
+  InvalidResponseError,
+  RequestRefusedError,
+  TooManyRequestsError,
+} from '../errors.js';
 import { DEFAULT_BASE_URL, registerChannel } from '../registerChannel.js';
 
 export type UpdateData<QueryResult> = {
@@ -168,12 +172,51 @@ function validateMode(
   return undefined;
 }
 
+/** The longest wait between two attempts, without a `Retry-After` header. */
+const MAX_RECONNECTION_PERIOD = 20_000;
+
+/** The longest wait that a `Retry-After` header can request. */
+const MAX_RETRY_AFTER = 60_000;
+
+/**
+ * Tells if the subscription stops after the error.
+ *
+ * Before a channel opens, a response with no channel URL is a mistake in the
+ * route or in its URL. After that, the route is known to work, and such a
+ * response is temporary: for example, the error page of a CDN.
+ */
+function isFinal(error: unknown, subscription: Subscription): boolean {
+  return (
+    error instanceof RequestRefusedError ||
+    (error instanceof InvalidResponseError && !subscription.opened)
+  );
+}
+
+/**
+ * Returns the milliseconds that the server asks to wait, or 0.
+ *
+ * It reads only a `Retry-After` header in seconds, and not one with a date.
+ */
+function retryAfter(error: unknown): number {
+  if (!(error instanceof TooManyRequestsError)) {
+    return 0;
+  }
+
+  const seconds = Number(error.response.headers.get('Retry-After'));
+
+  return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER) : 0;
+}
+
 /** The state that all the attempts of one subscription share. */
 type Subscription = {
   /** False after the caller stops the subscription */
   active: boolean;
+  /** True after a channel of any attempt opens */
+  opened: boolean;
   /** Closes the open channel, or cancels the reconnection that waits */
   release: () => void;
+  /** The wait before the next attempt, in milliseconds */
+  nextPeriod: number;
 };
 
 export async function subscribeToQuery<
@@ -182,7 +225,16 @@ export async function subscribeToQuery<
 >(options: Options<QueryResult, QueryVariables>): Promise<UnsubscribeFn> {
   const { onStatusChange, onUpdate, onChannelError, onError, onEvent } =
     options;
-  const subscription: Subscription = { active: true, release: () => {} };
+  const initialPeriod = Math.min(
+    options.reconnectionPeriod || 1000,
+    MAX_RECONNECTION_PERIOD,
+  );
+  const subscription: Subscription = {
+    active: true,
+    opened: false,
+    release: () => {},
+    nextPeriod: initialPeriod,
+  };
   let status: ConnectionStatus | undefined;
 
   const whileActive =
@@ -198,6 +250,10 @@ export async function subscribeToQuery<
       ...options,
       onStatusChange: whileActive((newStatus: ConnectionStatus) => {
         status = newStatus;
+        if (newStatus === 'connected') {
+          subscription.opened = true;
+          subscription.nextPeriod = initialPeriod;
+        }
         if (onStatusChange) {
           onStatusChange(newStatus);
         }
@@ -229,7 +285,7 @@ export async function subscribeToQuery<
  *
  * It makes a new attempt when the request fails or when the channel closes,
  * until the subscription stops. The promise resolves when a channel of any
- * attempt opens. It rejects when the server refuses a request before that.
+ * attempt opens. It rejects when an attempt has a final error before that.
  */
 async function connect<QueryResult, QueryVariables>(
   options: Options<QueryResult, QueryVariables>,
@@ -245,7 +301,7 @@ async function connect<QueryResult, QueryVariables>(
     onChannelError,
     onError,
     onEvent,
-    reconnectionPeriod: customReconnectionPeriod,
+    reconnectionPeriod: _reconnectionPeriod,
     baseUrl: customBaseUrl,
     channelCreationUrl,
     ...headerOptions
@@ -253,7 +309,7 @@ async function connect<QueryResult, QueryVariables>(
 
   const fetcher = customFetcher || window.fetch;
   const EventSourceClass = customEventSourceClass || window.EventSource;
-  const reconnectionPeriod = Math.min(customReconnectionPeriod || 1000, 20000);
+  const periodBeforeOpen = subscription.nextPeriod;
   const baseUrl = customBaseUrl || DEFAULT_BASE_URL;
 
   const notifyError = (error: unknown) => {
@@ -272,14 +328,20 @@ async function connect<QueryResult, QueryVariables>(
     throw modeError;
   }
 
-  const waitAndReconnect = async () => {
+  const waitAndReconnect = async (minimumWait = 0) => {
     // A callback can stop the subscription before the wait starts.
     if (!subscription.active) {
       return;
     }
 
+    const period = subscription.nextPeriod;
+    subscription.nextPeriod = Math.min(
+      period * 2.0 * (1.0 + (Math.random() * 0.2 - 0.1)),
+      MAX_RECONNECTION_PERIOD,
+    );
+
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, reconnectionPeriod);
+      const timer = setTimeout(resolve, Math.max(period, minimumWait));
       subscription.release = () => {
         clearTimeout(timer);
         resolve();
@@ -290,20 +352,18 @@ async function connect<QueryResult, QueryVariables>(
       return;
     }
 
-    return connect(
-      {
-        ...options,
-        reconnectionPeriod:
-          reconnectionPeriod * 2.0 * (1.0 + (Math.random() * 0.2 - 0.1)),
-      },
-      subscription,
-    );
+    return connect(options, subscription);
   };
 
   let channelUrl: string;
 
   if (onStatusChange) {
     onStatusChange('connecting');
+  }
+
+  // The callback can stop the subscription.
+  if (!subscription.active) {
+    return;
   }
 
   try {
@@ -338,15 +398,15 @@ async function connect<QueryResult, QueryVariables>(
 
     notifyError(e);
 
-    if (e instanceof RequestRefusedError) {
-      throw e;
-    }
-
     if (onStatusChange) {
       onStatusChange('closed');
     }
 
-    return waitAndReconnect();
+    if (isFinal(e, subscription)) {
+      throw e;
+    }
+
+    return waitAndReconnect(retryAfter(e));
   }
 
   if (!subscription.active) {
@@ -384,14 +444,10 @@ async function connect<QueryResult, QueryVariables>(
             }
 
             // The promise is resolved, and the caller cannot catch an error of
-            // a later attempt. The attempt that fails gives a refused request
-            // to `onError`.
-            if (!(error instanceof RequestRefusedError)) {
+            // a later attempt. The attempt that fails gives a final error to
+            // `onError`.
+            if (!isFinal(error, subscription)) {
               throw error;
-            }
-
-            if (onStatusChange) {
-              onStatusChange('closed');
             }
           });
         }
@@ -413,6 +469,10 @@ async function connect<QueryResult, QueryVariables>(
     eventSource.addEventListener('channelError', (event) => {
       const errorData = JSON.parse((event as any).data) as ChannelErrorData;
 
+      // The error can occur each time that the channel opens. Thus the wait
+      // continues to increase, as if the channel did not open.
+      subscription.nextPeriod = periodBeforeOpen;
+
       if (errorData.fatal) {
         stopReconnecting = true;
       }
@@ -424,13 +484,12 @@ async function connect<QueryResult, QueryVariables>(
       eventSource.close();
     });
 
-    eventSource.addEventListener('onerror', (event) => {
-      const messageEvent = event as MessageEvent;
-      if (onError) {
-        onError(messageEvent);
+    // The browser also sends this event when it connects again by itself. Then
+    // `readyState` is not 2, and the channel continues.
+    eventSource.addEventListener('error', () => {
+      if (eventSource.readyState === 2) {
+        notifyError(new Error('The connection to the channel failed'));
       }
-
-      eventSource.close();
     });
   });
 }

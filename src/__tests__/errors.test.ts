@@ -4,11 +4,13 @@ import {
   Response400Error,
   Response500Error,
   ServerError,
+  TooManyRequestsError,
   createChannel,
 } from '../index.js';
 
 const errorClasses = {
   RequestRefusedError,
+  TooManyRequestsError,
   ServerError,
   InvalidResponseError,
 };
