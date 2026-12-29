@@ -1,7 +1,12 @@
 import { parse } from '@0no-co/graphql.web';
 import type { TypedDocumentNode } from '@graphql-typed-document-node/core';
 import pDefer from 'p-defer';
-import { RequestRefusedError, ServerError } from '../../errors.js';
+import {
+  InvalidResponseError,
+  RequestRefusedError,
+  ServerError,
+  TooManyRequestsError,
+} from '../../errors.js';
 import {
   type ChannelErrorData,
   type DistributiveOmit,
@@ -48,6 +53,7 @@ const makeFakeFetch = ({ serverErrors = 1 }: FakeFetchOptions = {}) => {
 type CallbackFn = (param: any) => void;
 
 type Stream = {
+  readyState?: number;
   listeners: Record<string, Array<CallbackFn>>;
 };
 
@@ -66,6 +72,10 @@ class MyEventSource {
       ...(this.stream.listeners[event] || []),
       cb,
     ];
+  }
+
+  get readyState() {
+    return this.stream.readyState;
   }
 
   close() {}
@@ -321,17 +331,12 @@ describe('subscribeToQuery', () => {
     }, 100);
 
     setTimeout(() => {
-      const data = JSON.stringify({
-        message: 'Not Found',
-      });
-      const error = new MessageEvent('FetchError', { data });
-      streams[0].listeners.onerror.forEach((cb) => cb(error));
+      streams[0].readyState = 2;
+      streams[0].listeners.error.forEach((cb) => cb(new Event('error')));
     }, 200);
 
     const error = await onErrorDefer.promise;
-    console.log('error:', error);
-    const data = JSON.parse(error.data);
-    expect(data.message).toEqual('Not Found');
+    expect(error.data).toBeInstanceOf(Error);
 
     await (await unsubscribePromise)();
   });
@@ -552,6 +557,18 @@ class ClosableEventSource {
   close() {
     this.readyState = 2;
   }
+
+  /** The connection drops, and the browser connects again by itself. */
+  drop() {
+    this.readyState = 0;
+    this.listeners.error(new Event('error'));
+  }
+
+  /** The browser gives up, for example because the status is not 200. */
+  fail() {
+    this.readyState = 2;
+    this.listeners.error(new Event('error'));
+  }
 }
 
 const channel = () =>
@@ -707,7 +724,7 @@ describe('the unsubscribe function', () => {
     unsubscribe();
     eventSource.listeners.update({ data: '{}' });
     eventSource.listeners.channelError({ data: '{}' });
-    eventSource.listeners.onerror({});
+    eventSource.listeners.error({});
     await wait(STATUS_CHECK);
 
     expect(calls).toEqual(callsBefore);
@@ -923,6 +940,313 @@ describe('a channel that closes before it opens', () => {
     await wait(200);
     expect(settled).toHaveBeenCalledWith('resolved', expect.any(Function));
     settled.mock.calls[0][1]();
+  });
+});
+
+describe('the attempts of a subscription', () => {
+  const STATUS_CHECK = 400;
+  const PERIOD = 17;
+
+  const response =
+    (status: number, headers: Record<string, string> = {}) =>
+    () =>
+      new Response('{}', { status, headers });
+
+  const json = (body: unknown) => () =>
+    new Response(JSON.stringify(body), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const html = () =>
+    new Response('<p>Hello</p>', { headers: { 'Content-Type': 'text/html' } });
+
+  const malformed = () =>
+    new Response('{"url":', {
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  /** The connection drops while the browser reads the body. */
+  const interrupted = () =>
+    new Response(
+      new ReadableStream({
+        start: (controller) => controller.error(new TypeError('terminated')),
+      }),
+      { headers: { 'Content-Type': 'application/json' } },
+    );
+
+  let setTimeoutSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    ClosableEventSource.instances = [];
+    ClosableEventSource.failures = 0;
+    // With this value, each period is exactly the double of the previous one.
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /** The delays of the library, without the delays of the tests. */
+  const delays = () =>
+    setTimeoutSpy.mock.calls
+      .map(([, delay]) => delay)
+      .filter((delay) => delay % PERIOD === 0 && delay > 0);
+
+  const start = (
+    responses: Array<() => Response>,
+    onStatus?: (status: string) => void,
+  ) => {
+    const statuses: string[] = [];
+    const errors: any[] = [];
+    const settled = jest.fn();
+    const fetcher = jest.fn(async () => {
+      const next = responses.shift();
+      if (!next) {
+        throw new Error('Unexpected request');
+      }
+      return next();
+    });
+
+    const promise = subscribeToQuery({
+      query: '{ allBlogPosts(first: 1) { title } }',
+      channelCreationUrl: '/api/realtime-subscriptions',
+      reconnectionPeriod: PERIOD,
+      fetcher,
+      eventSourceClass: ClosableEventSource as unknown as Options<
+        unknown,
+        unknown
+      >['eventSourceClass'],
+      onUpdate: () => {},
+      onStatusChange: (status) => {
+        statuses.push(status);
+        onStatus?.(status);
+      },
+      onError: (event) => errors.push(event.data),
+    });
+    promise.then(
+      () => settled('resolved'),
+      (error) => settled('rejected', error),
+    );
+
+    return { promise, settled, statuses, errors, fetcher };
+  };
+
+  const last = () =>
+    ClosableEventSource.instances[ClosableEventSource.instances.length - 1];
+
+  describe.each([
+    ['a refused request', response(401), RequestRefusedError],
+    ['no channel URL', json({ error: 'unauthorized' }), InvalidResponseError],
+    ['a body that is null', json(null), InvalidResponseError],
+    ['a response that is not JSON', html, InvalidResponseError],
+    ['a body that does not parse', malformed, InvalidResponseError],
+  ])('with %s', (_description, invalid, errorClass) => {
+    it('stops the first attempt', async () => {
+      const { settled, statuses, errors, fetcher } = start([invalid]);
+
+      await wait(100);
+
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledWith('rejected', errors[0]);
+      expect(errors).toEqual([expect.any(errorClass)]);
+      expect(statuses).toEqual(['connecting', 'closed']);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops when the first channel does not open', async () => {
+      ClosableEventSource.failures = 1;
+      const { settled, statuses, errors, fetcher } = start([channel, invalid]);
+
+      await wait(STATUS_CHECK + 100);
+
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledWith('rejected', errors[0]);
+      expect(errors).toEqual([expect.any(errorClass)]);
+      expect(statuses).toEqual([
+        'connecting',
+        'closed',
+        'connecting',
+        'closed',
+      ]);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // Jest fails a test that has an unhandled rejection.
+  it('stops a reconnection with a refused request', async () => {
+    const { promise, statuses, errors, fetcher } = start([
+      channel,
+      response(401),
+    ]);
+    await promise;
+
+    last().close();
+    await wait(STATUS_CHECK + 100);
+
+    expect(errors).toEqual([expect.any(RequestRefusedError)]);
+    expect(statuses.slice(-2)).toEqual(['connecting', 'closed']);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['no channel URL', json({ error: 'unauthorized' })],
+    ['a body that is null', json(null)],
+    ['a response that is not JSON', html],
+    ['a body that does not parse', malformed],
+  ])(
+    'tries again after a reconnection with %s',
+    async (_description, invalid) => {
+      const { promise, statuses, errors, fetcher } = start([
+        channel,
+        invalid,
+        invalid,
+        channel,
+      ]);
+      const unsubscribe = await promise;
+
+      last().close();
+      await wait(STATUS_CHECK + 200);
+
+      expect(errors).toEqual([
+        expect.any(InvalidResponseError),
+        expect.any(InvalidResponseError),
+      ]);
+      expect(statuses.slice(-4)).toEqual([
+        'connecting',
+        'closed',
+        'connecting',
+        'connected',
+      ]);
+      expect(delays()).toEqual([PERIOD, PERIOD * 2, PERIOD * 4]);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      unsubscribe();
+    },
+  );
+
+  it('tries again when the connection drops during the response', async () => {
+    const { promise, errors } = start([interrupted, channel]);
+
+    const unsubscribe = await promise;
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).not.toBeInstanceOf(InvalidResponseError);
+    expect(errors[0].message).toBe('terminated');
+    unsubscribe();
+  });
+
+  it('tries again after a 429', async () => {
+    const { promise, settled, statuses, errors } = start([
+      response(429),
+      channel,
+    ]);
+
+    await wait(10);
+    expect(settled).not.toHaveBeenCalled();
+    expect(statuses).toEqual(['connecting', 'closed']);
+
+    const unsubscribe = await promise;
+    expect(errors).toEqual([expect.any(TooManyRequestsError)]);
+    expect(statuses.slice(-2)).toEqual(['connecting', 'connected']);
+    unsubscribe();
+  });
+
+  it.each([
+    ['1', 1000],
+    ['3600', 60000],
+    ['0', PERIOD],
+    ['-5', PERIOD],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', PERIOD],
+  ])('after a 429 with Retry-After %s, waits %d ms', async (value, delay) => {
+    const { promise } = start([
+      channel,
+      response(429, { 'Retry-After': value }),
+      channel,
+    ]);
+    const unsubscribe = await promise;
+    // The first wait has the initial period. The next one is the double.
+    const expected = delay === PERIOD ? PERIOD * 2 : delay;
+
+    last().close();
+    await wait(STATUS_CHECK);
+
+    expect(setTimeoutSpy.mock.calls.map(([, ms]) => ms)).toContain(expected);
+    unsubscribe();
+  });
+
+  it('starts from the initial period after a channel opens', async () => {
+    const { promise } = start([channel, response(500), channel, channel]);
+    const unsubscribe = await promise;
+
+    last().close();
+    await wait(STATUS_CHECK + 100);
+    expect(delays()).toEqual([PERIOD, PERIOD * 2]);
+
+    last().close();
+    await wait(STATUS_CHECK);
+    expect(delays()).toEqual([PERIOD, PERIOD * 2, PERIOD]);
+    unsubscribe();
+  });
+
+  it('waits longer each time that an open channel gives an error', async () => {
+    const { promise } = start([channel, channel, channel, channel]);
+    const unsubscribe = await promise;
+
+    for (let i = 0; i < 3; i += 1) {
+      last().listeners.channelError({ data: '{"fatal":false}' });
+      await wait(STATUS_CHECK + 50);
+    }
+
+    expect(delays()).toEqual([PERIOD, PERIOD * 2, PERIOD * 4]);
+    unsubscribe();
+  });
+
+  it('sends no request when `connecting` stops the subscription', async () => {
+    let unsubscribe = () => {};
+    const { promise, fetcher, statuses } = start([channel], (status) => {
+      if (status === 'connecting') {
+        unsubscribe();
+      }
+    });
+    unsubscribe = await promise;
+
+    last().close();
+    await wait(STATUS_CHECK);
+
+    expect(statuses.slice(-2)).toEqual(['connecting', 'closed']);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a channel that fails, and connects again', async () => {
+    const { promise, errors, statuses, fetcher } = start([channel, channel]);
+    const unsubscribe = await promise;
+
+    last().fail();
+    expect(errors).toEqual([expect.any(Error)]);
+
+    await wait(STATUS_CHECK);
+    expect(errors).toHaveLength(1);
+    expect(statuses.slice(-3)).toEqual(['closed', 'connecting', 'connected']);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it('lets the browser connect again by itself', async () => {
+    const { promise, errors, statuses, fetcher } = start([channel]);
+    const unsubscribe = await promise;
+    const eventSource = last();
+
+    eventSource.drop();
+    await wait(STATUS_CHECK);
+
+    expect(eventSource.readyState).toBe(0);
+    expect(errors).toEqual([]);
+    expect(statuses).toEqual(['connecting', 'connected']);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    expect(eventSource.readyState).toBe(2);
   });
 });
 

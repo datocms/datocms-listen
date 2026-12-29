@@ -12,4 +12,6 @@ option, set to that route, in place of the `token`. See
 Subscriptions that use a `token` work as before.
 
 If you wrap `subscribeToQuery()` and build your options type with
-`Omit<Options, ...>`, use the new `DistributiveOmit` type in its place.
+`Omit<Options, ...>`, use the new `DistributiveOmit` type in its place. An
+`interface` can no longer extend `Options`: use a type, such as
+`type MyOptions = Options<Result, Variables> & { ... }`.

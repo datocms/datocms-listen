@@ -26,9 +26,10 @@ export type Channel = {
  * browser: `subscribeToQuery` calls a route of your server that does this when you
  * set its `channelCreationUrl` option. Open the URL within 15 seconds.
  *
- * It sends one request, and does not retry. It throws a `RequestRefusedError`, a
- * `ServerError` or an `InvalidResponseError` when the response is not
- * valid.
+ * It sends one request, and does not retry. When the response has no channel
+ * URL, it throws a `RequestRefusedError`, a `TooManyRequestsError`, a
+ * `ServerError` or an `InvalidResponseError`. Other errors, such as a network
+ * failure, have no `response`.
  */
 export async function createChannel<
   QueryResult = unknown,

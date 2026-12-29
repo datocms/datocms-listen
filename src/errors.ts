@@ -7,6 +7,9 @@
  */
 const SERVER_ERROR = Symbol.for('datocms-listen:ServerError');
 const REQUEST_REFUSED_ERROR = Symbol.for('datocms-listen:RequestRefusedError');
+const TOO_MANY_REQUESTS_ERROR = Symbol.for(
+  'datocms-listen:TooManyRequestsError',
+);
 const INVALID_RESPONSE_ERROR = Symbol.for(
   'datocms-listen:InvalidResponseError',
 );
@@ -70,8 +73,8 @@ export class ServerError extends Error {
 }
 
 /**
- * The response has a 3xx or 4xx status. The server refuses the request, and
- * `subscribeToQuery` does not try again.
+ * The response has a 3xx or 4xx status, but not 429. The server refuses the
+ * request, and `subscribeToQuery` does not try again.
  */
 export class RequestRefusedError extends Error {
   response: Response;
@@ -92,7 +95,38 @@ export class RequestRefusedError extends Error {
   }
 }
 
-/** The response is not JSON. */
+/**
+ * The response has the status 429. The problem is temporary: `subscribeToQuery`
+ * tries again.
+ */
+export class TooManyRequestsError extends Error {
+  response: Response;
+
+  declare readonly [TOO_MANY_REQUESTS_ERROR]: true;
+
+  static [Symbol.hasInstance](value: unknown): value is TooManyRequestsError {
+    return isInstance(
+      value,
+      TOO_MANY_REQUESTS_ERROR,
+      TooManyRequestsError,
+      // biome-ignore lint/complexity/noThisInStatic: `this` is the class on the right of `instanceof`, which can be a subclass
+      this,
+    );
+  }
+
+  constructor(message: string, response: Response) {
+    super(message);
+    Object.setPrototypeOf(this, new.target.prototype);
+    stampBrand(this, TOO_MANY_REQUESTS_ERROR);
+    this.name = 'TooManyRequestsError';
+    this.response = response;
+  }
+}
+
+/**
+ * The response has no channel URL: it is not JSON, or its `url` is not valid.
+ * `subscribeToQuery` tries again only if a channel opened before.
+ */
 export class InvalidResponseError extends Error {
   response: Response;
 
